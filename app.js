@@ -141,7 +141,13 @@ async function readWithTimeout(url, signal, read, milliseconds = 15000) {
   try {
     const response = await fetch(url, { cache: 'no-cache', signal: controller.signal });
     if (!response.ok) {
-      const error = new Error('HTTP ' + response.status); error.status = response.status; throw error;
+      let reason = '';
+      if ((response.headers.get('Content-Type') || '').includes('application/json')) {
+        try { const body = await response.json();
+          if (typeof body.reason === 'string' && /^upstream_[a-z0-9_]+$/.test(body.reason)) reason = body.reason;
+        } catch { /* Preserve the HTTP status if the error body is unreadable. */ }
+      }
+      const error = new Error('HTTP ' + response.status + (reason ? ': ' + reason : '')); error.status = response.status; throw error;
     }
     return await read(response);
   } finally {

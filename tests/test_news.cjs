@@ -16,8 +16,8 @@ function setup(fetch) {
  });
  const result=await ctx.readWithTimeout('news.json',new AbortController().signal,r=>r.json());
  assert.equal(result.Z.items[0].id,'one');assert.equal(requests,1);
- ctx=setup(async()=>({ok:false}));
- await assert.rejects(ctx.readWithTimeout('news.json',new AbortController().signal,r=>r.json()));
+ ctx=setup(async()=>({ok:false,status:504,headers:new Headers({'Content-Type':'application/json'}),json:async()=>({reason:'upstream_timeout'})}));
+ await assert.rejects(ctx.readWithTimeout('news.json',new AbortController().signal,r=>r.json()),error=>error.status===504 && error.message.includes('upstream_timeout'));
  ctx=setup(async(url,{signal})=>({ok:true,json:()=>new Promise((resolve,reject)=>{
    const abort=()=>reject(new DOMException('Aborted','AbortError'));
    if (signal.aborted) abort(); else signal.addEventListener('abort',abort,{once:true});

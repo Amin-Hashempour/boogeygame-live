@@ -18,22 +18,32 @@ function cors(origin) {
 }
 
 async function fetchFeed(code) {
-  for (const url of SOURCES[code]) {
-    try {
-      const response = await fetch(url, {
-        headers: {
-          'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml',
-          'User-Agent': 'Mozilla/5.0 (compatible; BoogeyGameNews/1.0)',
-        },
-        cf: { cacheEverything: true, cacheTtl: 60 },
-      });
-      if (!response.ok) continue;
-      const xml = await response.text();
-      if (!/<(?:rss|feed)(?:\s|>)/i.test(xml)) continue;
-      return xml;
-    } catch {}
-  }
-  throw new Error('feed unavailable');
+  const controller = new AbortController();
+  // Leave time for the response to reach the browser's 12-second deadline.
+  const timer = setTimeout(() => controller.abort(), 7000);
+  let reason = 'upstream_unavailable';
+  try {
+    for (const url of SOURCES[code]) {
+      try {
+        const response = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml',
+            'User-Agent': 'Mozilla/5.0 (compatible; BoogeyGameNews/1.0)',
+          },
+          cf: { cacheEverything: true, cacheTtl: 60 },
+        });
+        if (!response.ok) { reason = 'upstream_http_' + response.status; await response.body?.cancel(); continue; }
+        const xml = await response.text();
+        if (!/<(?:rss|feed)(?:\s|>)/i.test(xml)) { reason = 'invalid_feed'; continue; }
+        return xml;
+      } catch {
+        if (controller.signal.aborted) { reason = 'upstream_timeout'; break; }
+        reason = 'upstream_connection_error';
+      }
+    }
+    const error = new Error('feed unavailable'); error.reason = reason; throw error;
+  } finally { clearTimeout(timer); }
 }
 
 function attribute(tag, name) {
@@ -127,7 +137,7 @@ export default {
 
     const url = new URL(request.url);
     if (url.pathname === '/health') {
-      return Response.json({ ok: true }, { headers: { ...headers, 'Cache-Control': 'no-store', 'X-Boogey-Image-Version': '2' } });
+      return Response.json({ ok: true }, { headers: { ...headers, 'Cache-Control': 'no-store', 'X-Boogey-Image-Version': '2', 'X-Boogey-Feed-Version': '2' } });
     }
     const imageMatch = url.pathname.match(/^\/image\/([ZVG])$/);
     if (imageMatch) {
@@ -144,13 +154,20 @@ export default {
     const match = url.pathname.match(/^\/feed\/([ZVG])$/);
     if (!match) return new Response('Not found', { status: 404, headers });
 
+    const started = Date.now();
     try {
       const xml = await fetchFeed(match[1]);
       return new Response(xml, {
-        headers: { ...headers, 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=60' },
+        headers: { ...headers, 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=60',
+          'Server-Timing': `rss;dur=${Date.now() - started}`, 'X-Boogey-Feed-Version': '2' },
       });
-    } catch {
-      return Response.json({ error: 'Feed unavailable' }, { status: 502, headers });
+    } catch (error) {
+      const reason = error.reason || 'upstream_unavailable';
+      console.warn('[BoogeyGame] upstream feed failed', { source: match[1], reason });
+      return Response.json({ error: 'Feed unavailable', reason }, {
+        status: reason === 'upstream_timeout' ? 504 : 502,
+        headers: { ...headers, 'Cache-Control': 'no-store', 'Server-Timing': `rss;dur=${Date.now() - started}`, 'X-Boogey-Feed-Version': '2' },
+      });
     }
   },
 };

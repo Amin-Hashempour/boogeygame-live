@@ -60,6 +60,30 @@ try {
   assert.equal(truncated.headers.get('Cache-Control'),'no-store');
   assert.equal(truncated.headers.get('Access-Control-Allow-Origin'),'https://amin-hashempour.github.io');
   console.log('PASS: upstream image reset retried; full bytes before 200; truncated body returns recoverable 502');
+  const nativeTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, milliseconds, ...args) => nativeTimeout(callback, Math.min(milliseconds, 20), ...args);
+  try {
+    globalThis.fetch = async (url, {signal}) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted','AbortError')), {once:true});
+    });
+    const timedOut = await worker.fetch(new Request('https://worker.example/feed/V'));
+    assert.equal(timedOut.status,504);
+    assert.equal((await timedOut.json()).reason,'upstream_timeout');
+    assert.match(timedOut.headers.get('Server-Timing'),/rss;dur=/);
+    assert.equal(timedOut.headers.get('X-Boogey-Feed-Version'),'2');
+    assert.equal(timedOut.headers.get('Cache-Control'),'no-store');
+    globalThis.fetch = async (url, {signal}) => new Response(new ReadableStream({
+      start(controller) { signal.addEventListener('abort',()=>controller.error(new Error('body timeout')),{once:true}); },
+    }), {headers:{'Content-Type':'application/xml'}});
+    const bodyTimeout = await worker.fetch(new Request('https://worker.example/feed/G'));
+    assert.equal(bodyTimeout.status,504);
+    assert.equal((await bodyTimeout.json()).reason,'upstream_timeout');
+    globalThis.fetch = async () => new Response('denied',{status:403});
+    const denied = await worker.fetch(new Request('https://worker.example/feed/V'));
+    assert.equal(denied.status,502);
+    assert.equal((await denied.json()).reason,'upstream_http_403');
+  } finally { globalThis.setTimeout = nativeTimeout; }
+  console.log('PASS: feed headers/body deadlines; 504 timeout vs 502 upstream denial; timing/version/CORS headers');
   console.log('PASS: Worker RSS, CORS, health, article allowlist and image proxy');
 } finally {
   globalThis.fetch = originalFetch;
