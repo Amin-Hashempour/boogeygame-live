@@ -12,7 +12,7 @@ const {chromium}=require('playwright');const fs=require('node:fs');const path=re
  const browser=await chromium.launchPersistentContext(profile,{executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  try {
  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(String(e)));let feeds=0;
- const png=fs.readFileSync(path.join(root,'icons/icon-192.png'));
+ const png=fs.readFileSync(path.join(root,JSON.parse(fs.readFileSync(path.join(root,'manifest.webmanifest'),'utf8')).icons[0].src));
  await page.route('**/api/news',route=>{feeds++;const result={};for(const source of ['Z','V','G'])result[source]={items:[{id:source,url:'https://example.org/'+source,title:'Test '+source,image:'https://cdn.example/cover.png',published:'2026-12-14T10:00:00Z'}],error:null};return route.fulfill({json:result});});
  await page.route('https://cdn.example/**',route=>route.fulfill({body:png,contentType:'image/png'}));
  await page.goto(origin+prefix);assert.equal(feeds,0);
@@ -20,7 +20,7 @@ const {chromium}=require('playwright');const fs=require('node:fs');const path=re
  const manifest=await cdp.send('Page.getAppManifest');assert.deepEqual(manifest.errors,[]);assert.ok(manifest.url.endsWith(prefix+'manifest.webmanifest'));
  const data=JSON.parse(manifest.data);assert.equal(data.name,'BOOG3YGAME');assert.equal(data.short_name,'BOOG3YGAME');assert.equal(await page.title(),'BOOG3YGAME');assert.equal(new URL(data.start_url,manifest.url).href,origin+prefix);assert.equal(new URL(data.scope,manifest.url).href,origin+prefix);assert.equal(data.display,'standalone');
  for(const icon of data.icons){const u=new URL(icon.src,manifest.url).href;const response=await page.request.get(u);assert.equal(response.status(),200);const size=await page.evaluate(async u=>{const image=new Image();image.src=u;await image.decode();return image.naturalWidth},u);assert.equal(size,parseInt(icon.sizes));}
- assert.equal((await page.request.get(origin+prefix+'icons/apple-touch-icon.png')).status(),200);
+ assert.equal((await page.request.get(new URL(await page.locator('link[rel=apple-touch-icon]').getAttribute('href'),origin+prefix).href)).status(),200);
  await page.locator('#refresh').click();await page.waitForFunction(()=>document.querySelectorAll('.card').length===3&&[...document.querySelectorAll('.image-wrap img')].filter(i=>i.naturalWidth>0).length===3);assert.equal(feeds,1);
  await page.locator('[data-filter=V]').click();assert.equal(await page.locator('.card:visible').count(),1);
  await page.locator('#clear-news').click();assert.equal(await page.locator('.card').count(),0);
