@@ -65,6 +65,30 @@ function pageImage(html, article) {
   return null;
 }
 
+// Read the upstream body before committing a 200 response to the browser.
+// A broken upstream stream must become a recoverable HTTP error, not half an image.
+async function completeImage(response) {
+  if (!response.body) throw new Error('empty image');
+  const reader = response.body.getReader();
+  const chunks = []; let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 5 * 1024 * 1024) throw new Error('image too large');
+      chunks.push(value);
+    }
+    if (!size) throw new Error('empty image');
+    const expected = Number(response.headers.get('Content-Length'));
+    if (!response.headers.get('Content-Encoding') && expected > 0 && size !== expected) throw new Error('incomplete image');
+    const bytes = new Uint8Array(size); let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return bytes;
+  } catch (error) { await reader.cancel().catch(() => {}); throw error; }
+  finally { reader.releaseLock(); }
+}
+
 async function fetchArticleImage(value, code) {
   const article = articleURL(value, code);
   if (!article) throw new Error('invalid article');
@@ -75,13 +99,23 @@ async function fetchArticleImage(value, code) {
   if (!page.ok || !(page.headers.get('Content-Type') || '').includes('text/html')) throw new Error('article unavailable');
   const imageURL = pageImage(await page.text(), article);
   if (!imageURL || imageURL.protocol !== 'https:') throw new Error('image missing');
-  const image = await fetch(imageURL, {
-    headers: { 'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8', 'Referer': article.href, 'User-Agent': 'Mozilla/5.0 (compatible; BoogeyGameNews/1.0)' },
-    cf: { cacheEverything: true, cacheTtl: 3600 },
-  });
-  const type = image.headers.get('Content-Type') || '';
-  if (!image.ok || !type.startsWith('image/')) throw new Error('image unavailable');
-  return { body: image.body, type };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const headers = { 'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8', 'User-Agent': 'Mozilla/5.0 (compatible; BoogeyGameNews/1.0)' };
+      if (!attempt) headers.Referer = article.href;
+      const image = await fetch(imageURL, {
+        headers, signal: controller.signal,
+        cf: { cacheEverything: true, cacheTtl: 3600 },
+      });
+      const type = image.headers.get('Content-Type') || '';
+      if (!image.ok || !type.startsWith('image/')) { await image.body?.cancel(); throw new Error('image unavailable'); }
+      return { body: await completeImage(image), type };
+    } catch (error) { if (attempt === 1) throw error; }
+    finally { clearTimeout(timer); }
+  }
+
 }
 
 export default {
@@ -93,17 +127,18 @@ export default {
 
     const url = new URL(request.url);
     if (url.pathname === '/health') {
-      return Response.json({ ok: true }, { headers: { ...headers, 'Cache-Control': 'no-store' } });
+      return Response.json({ ok: true }, { headers: { ...headers, 'Cache-Control': 'no-store', 'X-Boogey-Image-Version': '2' } });
     }
     const imageMatch = url.pathname.match(/^\/image\/([ZVG])$/);
     if (imageMatch) {
+      if (!articleURL(url.searchParams.get('url') || '', imageMatch[1])) return new Response('Not found', { status: 404, headers });
       try {
         const image = await fetchArticleImage(url.searchParams.get('url') || '', imageMatch[1]);
         return new Response(image.body, {
-          headers: { ...headers, 'Content-Type': image.type, 'Cache-Control': 'public, max-age=3600' },
+          headers: { ...headers, 'Content-Type': image.type, 'X-Boogey-Image-Version': '2', 'Content-Length': String(image.body.byteLength), 'Cache-Control': 'public, max-age=3600' },
         });
       } catch {
-        return new Response('Image unavailable', { status: 404, headers });
+        return new Response('Image unavailable', { status: 502, headers: { ...headers, 'Cache-Control': 'no-store' } });
       }
     }
     const match = url.pathname.match(/^\/feed\/([ZVG])$/);

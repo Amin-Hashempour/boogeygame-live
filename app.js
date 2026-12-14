@@ -203,7 +203,7 @@ function persist() {
   try { localStorage.setItem(STORAGE, JSON.stringify(state)); }
   catch { message('حافظهٔ مرورگر در دسترس نیست؛ فهرست با بستن صفحه ذخیره نمی‌شود.', true); }
 }
-function render() {
+function render({ retryImages = false } = {}) {
   const selected = state.items.filter(item => filter === 'all' || item.source === filter);
   const desired = []; const retained = new Set();
   for (const item of state.items) {
@@ -212,7 +212,7 @@ function render() {
     retained.add(key);
     const signature = JSON.stringify([item.url, item.title, item.image, item.published]);
     const previous = articleCards.get(key);
-    if (previous?.signature === signature) {
+    if (previous?.signature === signature && !(retryImages && previous.card.dataset.imageFailed === 'true')) {
       previous.card.hidden = filter !== 'all' && item.source !== filter;
       desired.push(previous.card); continue;
     }
@@ -222,7 +222,7 @@ function render() {
     const letter = document.createElement('span'); letter.className = 'source-letter'; letter.textContent = item.source; letter.title = names[item.source];
     const link = document.createElement('a'); link.className = 'story-link'; link.href = httpURL(item.url); link.target = '_blank'; link.rel = 'noopener noreferrer';
     const imageWrap = document.createElement('div'); imageWrap.className = 'image-wrap';
-    const fallback = () => { imageWrap.replaceChildren(); const mark = document.createElement('span'); mark.textContent = item.source; imageWrap.append(mark); };
+    const fallback = () => { card.dataset.imageFailed = 'true'; imageWrap.replaceChildren(); const mark = document.createElement('span'); mark.textContent = item.source; imageWrap.append(mark); };
     if (articleImageURLs(item).length) {
       const image = document.createElement('img'); image.alt = item.title;
       imageWrap.append(image); loadArticleImage(image, item, fallback);
@@ -312,7 +312,7 @@ async function refresh() {
     }
     if (success) {
       state.items.sort((a, b) => (Date.parse(b.published) || 0) - (Date.parse(a.published) || 0));
-      state.lastUpdate = new Date().toISOString(); persist(); render();
+      state.lastUpdate = new Date().toISOString(); persist(); render({ retryImages: true });
       if (delayed.length) message(`دریافت لحظه‌ای ${delayed.join('، ')} در دسترس نیست؛ فایل دوره‌ای سایت نمایش داده شد و ممکن است خبرهای جدیدتر را نداشته باشد.`);
       message(added ? `${added.toLocaleString('fa-IR')} مطلب تازه به فهرست اضافه شد.` : (delayed.length ? 'در فایل موجود مطلب دیگری نیست؛ دریافت خبرهای همین لحظه تأیید نشد.' : 'بررسی شد؛ مطلب تازه‌ای منتشر نشده است.'));
     }
