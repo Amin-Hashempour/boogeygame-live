@@ -3,12 +3,10 @@ const STORAGE = 'noqte.news.v1';
 const NEWS_ENDPOINT = ['localhost', '127.0.0.1'].includes(location.hostname) ? '/api/news' : 'news.json';
 const LIVE_API = 'https://boogeygame-news.m-a-hashempour.workers.dev';
 const names = { Z: 'زومجی', V: 'ویجیاتو', G: 'گیمفا' };
-const sourceBases = { Z: 'https://www.zoomg.ir', V: 'https://vigiato.net', G: 'https://gamefa.com' };
 let state = { items: [], sources: {}, lastUpdate: null };
 let storageWarning = false;
 let activeRefresh = null;
 let refreshGeneration = 0;
-let cleared = false;
 try {
   const saved = JSON.parse(localStorage.getItem(STORAGE));
   if (saved && Array.isArray(saved.items) && saved.sources && typeof saved.sources === 'object') state = saved;
@@ -50,43 +48,8 @@ function loadArticleImage(image, item, fallback) {
   image.addEventListener('error', advance);
   advance();
 }
-function feedURL(value, base) {
-  try { const url = new URL(value, base); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch { return ''; }
-}
-function imageFromHTML(value, base) {
-  if (!value) return '';
-  const document = new DOMParser().parseFromString(value, 'text/html');
-  const image = document.querySelector('img');
-  return feedURL(image?.dataset.src || image?.dataset.lazySrc || image?.dataset.original || image?.getAttribute('src') || '', base);
-}
-function parseFeed(xml, base) {
-  const document = new DOMParser().parseFromString(xml, 'application/xml');
-  if (document.querySelector('parsererror')) throw new Error('invalid feed');
-  const entries = [...document.getElementsByTagName('*')].filter(node => ['item', 'entry'].includes(node.localName));
-  const seen = new Set(); const items = [];
-  for (const entry of entries) {
-    let title = ''; let link = ''; let published = ''; let image = '';
-    for (const node of entry.querySelectorAll('*')) {
-      const tag = node.localName;
-      if (tag === 'title' && !title) title = node.textContent.trim();
-      else if (tag === 'link' && !link && (node.getAttribute('rel') || 'alternate') === 'alternate') link = node.getAttribute('href') || node.textContent;
-      else if (['pubDate', 'published', 'updated'].includes(tag) && !published) published = node.textContent;
-      if (['thumbnail', 'content', 'enclosure'].includes(tag)) {
-        const candidate = node.getAttribute('url') || node.getAttribute('href') || node.getAttribute('src') || node.getAttribute('file') || '';
-        if (candidate && (tag !== 'enclosure' || (node.getAttribute('type') || '').startsWith('image/'))) image ||= feedURL(candidate, base);
-      }
-      if (['description', 'encoded', 'content'].includes(tag) && !image) image = imageFromHTML(node.textContent, base);
-    }
-    link = feedURL(link.trim(), base);
-    if (!title || !link || seen.has(link)) continue;
-    seen.add(link); items.push({ id: link, url: link, title, image, published });
-  }
-  if (!items.length) throw new Error('empty feed');
-  if (items.every(item => !Number.isNaN(Date.parse(item.published)))) items.sort((a, b) => Date.parse(b.published) - Date.parse(a.published));
-  return items;
-}
 // Bound each transport separately, including reading its response body.
-async function readWithTimeout(url, signal, read, milliseconds = 6000) {
+async function readWithTimeout(url, signal, read, milliseconds = 15000) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal.addEventListener('abort', abort, { once: true });
@@ -100,32 +63,6 @@ async function readWithTimeout(url, signal, read, milliseconds = 6000) {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
   }
-}
-async function fetchLiveNews(signal) {
-  let snapshot;
-  const backup = () => snapshot ||= readWithTimeout(NEWS_ENDPOINT, signal, response => response.json());
-  const pairs = await Promise.all(Object.keys(names).map(async code => {
-    try {
-      const items = await readWithTimeout(`${LIVE_API}/feed/${code}`, signal,
-        async response => parseFeed(await response.text(), sourceBases[code]));
-      return [code, { items, error: null }];
-    } catch {
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      try {
-        const saved = await backup();
-        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        const source = saved[code];
-        if (!Array.isArray(source?.items) || !source.items.length || source.error) throw new Error('no backup');
-        const date = new Date(saved.generatedAt);
-        const when = Number.isNaN(date.getTime()) ? 'نامشخص' : date.toLocaleString('fa-IR');
-        return [code, { ...source, warning: `ارتباط زنده با ${names[code]} برقرار نشد؛ نسخهٔ پشتیبان با زمان تهیهٔ ${when} نمایش داده شد.` }];
-      } catch {
-        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        return [code, { items: [], error: `دسترسی به خبرهای زنده و پشتیبان ${names[code]} ممکن نشد؛ مطالب قبلی حفظ شدند.` }];
-      }
-    }
-  }));
-  return Object.fromEntries(pairs);
 }
 function message(text, error = false) {
   const node = document.createElement('div'); node.className = 'notice' + (error ? ' error' : ''); node.textContent = text; $('messages').append(node);
@@ -196,49 +133,40 @@ function mergeSource(current, code, incoming) {
   current.sources[code] = { seen: [...new Set([...(previous?.seen || []), ...incoming.map(item => item.id)])] };
   return fresh.length;
 }
-async function refresh({ silent = false } = {}) {
-  if (activeRefresh || (silent && cleared)) return;
-  if (!silent) cleared = false;
+async function refresh() {
+  if (activeRefresh) return;
   const generation = refreshGeneration;
   const button = $('refresh');
-  if (!silent) {
-    button.disabled = true; button.setAttribute('aria-busy', 'true');
-    $('refresh-label').textContent = 'در حال بررسی…'; $('messages').replaceChildren();
-  }
+  button.disabled = true; button.setAttribute('aria-busy', 'true');
+  $('refresh-label').textContent = 'در حال بررسی…'; $('messages').replaceChildren();
   const controller = new AbortController(); activeRefresh = controller; const timeout = setTimeout(() => controller.abort(), 45000);
   try {
-    let result;
-    if (['localhost', '127.0.0.1'].includes(location.hostname)) {
-      const separator = NEWS_ENDPOINT.includes('?') ? '&' : '?';
-      const response = await fetch(`${NEWS_ENDPOINT}${separator}v=${Date.now()}`, { cache: 'no-store', signal: controller.signal });
-      if (!response.ok) throw new Error('server');
-      result = await response.json();
-    } else result = await fetchLiveNews(controller.signal);
+    const result = await readWithTimeout(NEWS_ENDPOINT, controller.signal,
+      response => response.json(), ['localhost', '127.0.0.1'].includes(location.hostname) ? 45000 : 15000);
     if (generation !== refreshGeneration) return;
     let added = 0; let success = 0;
     for (const code of Object.keys(names)) {
       const source = result[code];
       if (!source || source.error || !Array.isArray(source.items) || !source.items.length) {
-        if (!silent) message(source?.error || `پاسخی از ${names[code]} دریافت نشد.`, true);
+        message(source?.error || `پاسخی از ${names[code]} دریافت نشد.`, true);
         continue;
       }
       const items = source.items.filter(item => item && typeof item.id === 'string' && typeof item.title === 'string' && httpURL(item.url));
-      if (!items.length) { if (!silent) message(`فهرست ${names[code]} قابل خواندن نیست.`, true); continue; }
-      if (source.warning) message(source.warning);
+      if (!items.length) { message(`فهرست ${names[code]} قابل خواندن نیست.`, true); continue; }
       added += mergeSource(state, code, items); success++;
     }
     if (success) {
       state.items.sort((a, b) => (Date.parse(b.published) || 0) - (Date.parse(a.published) || 0));
       state.lastUpdate = new Date().toISOString(); persist(); render();
-      if (added || !silent) message(added ? `${added.toLocaleString('fa-IR')} مطلب تازه به فهرست اضافه شد.` : 'بررسی شد؛ مطلب تازه‌ای منتشر نشده است.');
+      message(added ? `${added.toLocaleString('fa-IR')} مطلب تازه به فهرست اضافه شد.` : 'بررسی شد؛ مطلب تازه‌ای در نسخهٔ فعلی خبرها وجود ندارد.');
     }
   } catch (error) {
     if (generation !== refreshGeneration) return;
-    if (!silent) message(error.name === 'AbortError' ? 'دریافت بیش از حد طول کشید؛ دوباره امتحان کن.' : 'دریافت خبرها ممکن نشد؛ اتصال اینترنت را بررسی کن و دوباره تلاش کن.', true);
+    message(error.name === 'AbortError' ? 'دریافت بیش از حد طول کشید؛ دوباره امتحان کن.' : 'دریافت خبرها ممکن نشد؛ اتصال اینترنت را بررسی کن و دوباره تلاش کن.', true);
   } finally {
     clearTimeout(timeout);
     if (activeRefresh === controller) activeRefresh = null;
-    if (generation === refreshGeneration && !silent) {
+    if (generation === refreshGeneration) {
       button.disabled = false; button.removeAttribute('aria-busy');
       $('refresh-label').textContent = 'تازه‌ها رو بگیر';
     }
@@ -254,7 +182,6 @@ $('clear-news').addEventListener('click', () => {
   refreshGeneration++;
   activeRefresh?.abort();
   activeRefresh = null;
-  cleared = true;
   $('refresh').disabled = false;
   $('refresh').removeAttribute('aria-busy');
   $('refresh-label').textContent = 'تازه‌ها رو بگیر';
@@ -284,8 +211,3 @@ updateBackToTop();
 render();
 if (storageWarning) message('ذخیرهٔ قبلی خوانده نشد؛ در این صفحه از فهرست تازه استفاده می‌شود.', true);
 if (location.protocol === 'file:') message('برای دریافت خبرها، python3 server.py را اجرا کن و آدرس http://127.0.0.1:8765 را در مرورگر باز کن.', true);
-else {
-  refresh({ silent: true });
-  setInterval(() => { if (!document.hidden) refresh({ silent: true }); }, 60_000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh({ silent: true }); });
-}

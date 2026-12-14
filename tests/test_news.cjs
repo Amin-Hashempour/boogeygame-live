@@ -3,41 +3,29 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const script = fs.readFileSync(require('node:path').join(__dirname, '../app.js'), 'utf8');
 const helpers = script.slice(script.indexOf('async function readWithTimeout('), script.indexOf('function message('));
-const item = {id:'one',title:'News',url:'https://example.org/article'};
-const snapshot = {generatedAt:'2026-12-14T08:00:00Z',Z:{items:[item],error:null},V:{items:[item],error:null},G:{items:[item],error:null}};
 function setup(fetch) {
-  const ctx=vm.createContext({fetch,AbortController,DOMException,Date,clearTimeout,
-    setTimeout: (callback,ms)=>setTimeout(callback,Math.min(ms,20)),
-    names:{Z:'Z',V:'V',G:'G'},sourceBases:{},LIVE_API:'https://worker.example',NEWS_ENDPOINT:'news.json',parseFeed:()=>[item]});
+  const ctx=vm.createContext({fetch,AbortController,clearTimeout,
+    setTimeout: callback=>setTimeout(callback,20)});
   vm.runInContext(helpers,ctx); return ctx;
 }
-function stalled(signal) {
-  return new Promise((resolve,reject)=>{
-    const abort=()=>reject(new DOMException('Aborted','AbortError'));
-    if(signal.aborted) abort(); else signal.addEventListener('abort',abort,{once:true});
-  });
-}
 (async()=>{
- let backups=0;
- let ctx=setup((url,{signal})=>{
-   if(url==='news.json'){backups++;return Promise.resolve({ok:true,json:async()=>snapshot});}
-   return stalled(signal);
+ let requests=0;
+ let ctx=setup(async(url,options)=>{
+   requests++; assert.equal(url,'news.json');assert.equal(options.cache,'no-cache');
+   return {ok:true,json:async()=>({Z:{items:[{id:'one'}]}})};
  });
- let result=await ctx.fetchLiveNews(new AbortController().signal);
- assert.equal(backups,1);
- for(const source of Object.values(result)) {assert.equal(source.items.length,1);assert.match(source.warning,/پشتیبان/);}
- // One slow response body must not discard other sources that succeeded.
- ctx=setup(async(url,{signal})=>{
-   if(url==='news.json') return {ok:false};
-   if(url.endsWith('/Z')) return {ok:true,text:()=>stalled(signal)};
-   return {ok:true,text:async()=>'<rss/>'};
- });
- result=await ctx.fetchLiveNews(new AbortController().signal);
- assert.equal(result.Z.items.length,0); assert.ok(result.Z.error);
- assert.equal(result.V.items.length,1);assert.equal(result.G.items.length,1);
+ const result=await ctx.readWithTimeout('news.json',new AbortController().signal,r=>r.json());
+ assert.equal(result.Z.items[0].id,'one');assert.equal(requests,1);
+ ctx=setup(async()=>({ok:false}));
+ await assert.rejects(ctx.readWithTimeout('news.json',new AbortController().signal,r=>r.json()));
+ ctx=setup(async(url,{signal})=>({ok:true,json:()=>new Promise((resolve,reject)=>{
+   const abort=()=>reject(new DOMException('Aborted','AbortError'));
+   if (signal.aborted) abort(); else signal.addEventListener('abort',abort,{once:true});
+ })}));
+ await assert.rejects(ctx.readWithTimeout('news.json',new AbortController().signal,r=>r.json()),{name:'AbortError'});
  const controller=new AbortController();
- ctx=setup((url,{signal})=>stalled(signal));
- const pending=ctx.fetchLiveNews(controller.signal);controller.abort();
+ const pending=ctx.readWithTimeout('news.json',controller.signal,r=>r.json());
+ await Promise.resolve();controller.abort();
  await assert.rejects(pending,{name:'AbortError'});
- console.log('PASS: stalled Worker uses one shared snapshot; response-body timeout; partial successes retained; explicit cancellation');
+ console.log('PASS: one revalidated JSON request; HTTP failure; response-body timeout; explicit cancellation');
 })().catch(error=>{console.error(error);process.exit(1);});
