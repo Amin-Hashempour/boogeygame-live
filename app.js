@@ -6,6 +6,9 @@ const names = { Z: 'زومجی', V: 'ویجیاتو', G: 'گیمفا' };
 const sourceBases = { Z: 'https://www.zoomg.ir', V: 'https://vigiato.net', G: 'https://gamefa.com' };
 let state = { items: [], sources: {}, lastUpdate: null };
 let storageWarning = false;
+let activeRefresh = null;
+let refreshGeneration = 0;
+let cleared = false;
 try {
   const saved = JSON.parse(localStorage.getItem(STORAGE));
   if (saved && Array.isArray(saved.items) && saved.sources && typeof saved.sources === 'object') state = saved;
@@ -91,7 +94,7 @@ function render() {
     const imageWrap = document.createElement('div'); imageWrap.className = 'image-wrap';
     const fallback = () => { imageWrap.replaceChildren(); const mark = document.createElement('span'); mark.textContent = item.source; imageWrap.append(mark); };
     if (articleImageURL(item)) {
-      const image = document.createElement('img'); image.src = articleImageURL(item); image.alt = item.title; image.loading = 'lazy'; image.addEventListener('error', fallback, { once: true }); imageWrap.append(image);
+      const image = document.createElement('img'); image.src = articleImageURL(item); image.alt = item.title; image.loading = 'lazy'; image.decoding = 'async'; image.addEventListener('error', fallback, { once: true }); imageWrap.append(image);
     } else fallback();
     const title = document.createElement('h2'); title.textContent = item.title;
     const meta = document.createElement('div'); meta.className = 'card-meta';
@@ -110,7 +113,9 @@ function render() {
     $('empty').querySelector('h2').textContent = 'یک رفرش تا تازه‌ترین‌ها';
     $('empty').querySelector('p').textContent = 'دکمهٔ بنفش را بزن؛ آخرین مطلب هر سه رسانه اینجا می‌آید. دفعه‌های بعد، مطالب جدید به این فهرست اضافه می‌شوند.';
   }
-  if (state.lastUpdate) $('update-time').textContent = 'آخرین بررسی موفق: ' + new Date(state.lastUpdate).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' });
+  $('update-time').textContent = state.lastUpdate
+    ? 'آخرین بررسی موفق: ' + new Date(state.lastUpdate).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })
+    : 'هنوز به‌روزرسانی نشده';
 }
 // The first successful response establishes a separate baseline for each source.
 // Retain all baseline IDs, but display only its newest item. Later refreshes add
@@ -140,12 +145,15 @@ function mergeSource(current, code, incoming) {
   return fresh.length;
 }
 async function refresh({ silent = false } = {}) {
+  if (activeRefresh || (silent && cleared)) return;
+  if (!silent) cleared = false;
+  const generation = refreshGeneration;
   const button = $('refresh');
   if (!silent) {
     button.disabled = true; button.setAttribute('aria-busy', 'true');
     $('refresh-label').textContent = 'در حال بررسی…'; $('messages').replaceChildren();
   }
-  const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 45000);
+  const controller = new AbortController(); activeRefresh = controller; const timeout = setTimeout(() => controller.abort(), 45000);
   try {
     let result;
     if (['localhost', '127.0.0.1'].includes(location.hostname)) {
@@ -154,6 +162,7 @@ async function refresh({ silent = false } = {}) {
       if (!response.ok) throw new Error('server');
       result = await response.json();
     } else result = await fetchLiveNews(controller.signal);
+    if (generation !== refreshGeneration) return;
     let added = 0; let success = 0;
     for (const code of Object.keys(names)) {
       const source = result[code];
@@ -171,10 +180,12 @@ async function refresh({ silent = false } = {}) {
       if (added || !silent) message(added ? `${added.toLocaleString('fa-IR')} مطلب تازه به فهرست اضافه شد.` : 'بررسی شد؛ مطلب تازه‌ای منتشر نشده است.');
     }
   } catch (error) {
+    if (generation !== refreshGeneration) return;
     if (!silent) message(error.name === 'AbortError' ? 'دریافت بیش از حد طول کشید؛ دوباره امتحان کن.' : 'دریافت خبرها ممکن نشد؛ اتصال اینترنت را بررسی کن و دوباره تلاش کن.', true);
   } finally {
     clearTimeout(timeout);
-    if (!silent) {
+    if (activeRefresh === controller) activeRefresh = null;
+    if (generation === refreshGeneration && !silent) {
       button.disabled = false; button.removeAttribute('aria-busy');
       $('refresh-label').textContent = 'تازه‌ها رو بگیر';
     }
@@ -186,6 +197,37 @@ document.querySelectorAll('.filter').forEach(button => button.addEventListener('
   render();
 }));
 $('refresh').addEventListener('click', () => refresh());
+$('clear-news').addEventListener('click', () => {
+  refreshGeneration++;
+  activeRefresh?.abort();
+  activeRefresh = null;
+  cleared = true;
+  $('refresh').disabled = false;
+  $('refresh').removeAttribute('aria-busy');
+  $('refresh-label').textContent = 'تازه‌ها رو بگیر';
+  state = { items: [], sources: {}, lastUpdate: null };
+  $('messages').replaceChildren();
+  try { localStorage.removeItem(STORAGE); }
+  catch { message('پاک‌کردن سابقهٔ مرورگر ممکن نشد.', true); }
+  filter = 'all';
+  document.querySelectorAll('.filter').forEach(button => {
+    const active = button.dataset.filter === 'all';
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  render();
+  message('همهٔ مطالب نمایش‌داده‌شده پاک شدند.');
+});
+const backToTop = $('back-to-top');
+function updateBackToTop() {
+  backToTop.classList.toggle('visible', window.scrollY > 320);
+}
+backToTop.addEventListener('click', () => {
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+});
+window.addEventListener('scroll', updateBackToTop, { passive: true });
+updateBackToTop();
 render();
 if (storageWarning) message('ذخیرهٔ قبلی خوانده نشد؛ در این صفحه از فهرست تازه استفاده می‌شود.', true);
 if (location.protocol === 'file:') message('برای دریافت خبرها، python3 server.py را اجرا کن و آدرس http://127.0.0.1:8765 را در مرورگر باز کن.', true);
