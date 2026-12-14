@@ -20,7 +20,10 @@ function httpURL(value) {
 }
 function imageURL(value) {
   if (typeof value === 'string' && /^\/api\/image\/[a-f0-9]{64}$/.test(value)) return value;
-  return httpURL(value);
+  const url = httpURL(value);
+  // Older versions accidentally saved the publisher homepage as an image.
+  if (url && Object.values(sourceBases).some(base => url === base + '/' || url === base)) return '';
+  return url;
 }
 // Prefer the publisher CDN: workers.dev may be unreachable on a reader's network.
 // Local image tokens belong to the Python server and cannot work on Pages.
@@ -93,6 +96,7 @@ function loadArticleImage(image, item, fallback) {
 }
 
 function feedURL(value, base) {
+  if (typeof value !== 'string' || !value.trim()) return '';
   try { const url = new URL(value, base); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch { return ''; }
 }
 function imageFromHTML(value, base) {
@@ -136,7 +140,9 @@ async function readWithTimeout(url, signal, read, milliseconds = 15000) {
   const timer = setTimeout(abort, milliseconds);
   try {
     const response = await fetch(url, { cache: 'no-cache', signal: controller.signal });
-    if (!response.ok) throw new Error('unavailable');
+    if (!response.ok) {
+      const error = new Error('HTTP ' + response.status); error.status = response.status; throw error;
+    }
     return await read(response);
   } finally {
     clearTimeout(timer);
@@ -149,6 +155,11 @@ async function fetchFeedItems(code, signal) {
       return await readWithTimeout(`${LIVE_API}/feed/${code}`, signal,
         async response => parseFeed(await response.text(), sourceBases[code]), 12000);
     } catch (error) {
+      if (!signal.aborted) console.warn('[BoogeyGame] دریافت خبر ناموفق', {
+        source: code, attempt: attempt + 1,
+        reason: error.name === 'AbortError' ? 'timeout' : error.message,
+        status: error.status || null,
+      });
       if (signal.aborted || attempt === 1) throw error;
     }
   }

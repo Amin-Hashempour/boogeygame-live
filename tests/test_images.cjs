@@ -10,14 +10,14 @@ function context(hostname) {
     decode(){return Promise.resolve();}
     removeAttribute(){this.src='';}
   }
-  const ctx=vm.createContext({Image,setTimeout:(cb,ms)=>{timers.push({cb,ms});return timers.length;},clearTimeout:()=>{},URL,location:{hostname},names:{Z:'Zoomg'},LIVE_API:'https://worker.example'});
+  const ctx=vm.createContext({Image,setTimeout:(cb,ms)=>{timers.push({cb,ms});return timers.length;},clearTimeout:()=>{},URL,location:{hostname},names:{Z:'Zoomg'},sourceBases:{Z:'https://www.zoomg.ir',V:'https://vigiato.net',G:'https://gamefa.com'},LIVE_API:'https://worker.example'});
   vm.runInContext(helpers,ctx);return {ctx,candidates,timers};
 }
 const item={source:'Z',url:'https://www.zoomg.ir/article',image:'https://cdn.example/cover.jpg'};
 const proxy='https://worker.example/image/Z?url='+encodeURIComponent(item.url);
 const local='/api/image/'+'a'.repeat(64);
 for(const [host,image,urls] of [
- ['site.test',item.image,[item.image,proxy]],['site.test','',[proxy]],
+ ['site.test',item.image,[item.image,proxy]],['site.test','',[proxy]],['site.test','https://vigiato.net/',[proxy]],
  ['site.test','javascript:alert(1)',[proxy]],['site.test',local,[proxy]],['127.0.0.1',local,[local]],
 ]) assert.deepEqual(Array.from(context(host).ctx.articleImageURLs({...item,image})),urls);
 (async()=>{
