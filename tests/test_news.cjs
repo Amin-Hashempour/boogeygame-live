@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const script = fs.readFileSync(require('node:path').join(__dirname, '../app.js'), 'utf8');
-const helpers = script.slice(script.indexOf('async function readWithTimeout('), script.indexOf('async function fetchLiveNews('));
+const helpers = script.slice(script.indexOf('async function readWithTimeout('), script.indexOf('async function fetchFeedItems('));
 function setup(fetch) {
   const ctx=vm.createContext({fetch,AbortController,clearTimeout,
     setTimeout: callback=>setTimeout(callback,20)});

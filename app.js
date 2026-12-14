@@ -35,20 +35,32 @@ function articleImageURLs(item) {
 }
 function loadArticleImage(image, item, fallback) {
   const candidates = articleImageURLs(item);
-  let next = 0;
+  let next = 0; let timer;
   image.loading = 'lazy';
   image.decoding = 'async';
   image.referrerPolicy = 'no-referrer';
-  const advance = () => {
-    if (next < candidates.length) image.src = candidates[next++];
-    else {
-      image.removeEventListener('error', advance);
-      fallback();
+  const stop = () => { clearTimeout(timer); image.removeEventListener('error', advance); image.removeEventListener('load', stop); };
+  const watch = () => {
+    if (image.isConnected === false) { stop(); return; }
+    // Do not time out a lazy image before it reaches the viewport.
+    const rect = image.getBoundingClientRect?.();
+    if (rect && (rect.top > window.innerHeight || rect.bottom < 0)) {
+      timer = setTimeout(watch, 1000); return;
     }
+    advance();
+  };
+  const advance = () => {
+    clearTimeout(timer);
+    if (next < candidates.length) {
+      image.src = candidates[next++];
+      timer = setTimeout(watch, 10000);
+    } else { stop(); fallback(); }
   };
   image.addEventListener('error', advance);
+  image.addEventListener('load', stop);
   advance();
 }
+
 function feedURL(value, base) {
   try { const url = new URL(value, base); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch { return ''; }
 }
@@ -100,13 +112,29 @@ async function readWithTimeout(url, signal, read, milliseconds = 15000) {
     signal.removeEventListener('abort', abort);
   }
 }
+async function fetchFeedItems(code, signal) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await readWithTimeout(`${LIVE_API}/feed/${code}`, signal,
+        async response => parseFeed(await response.text(), sourceBases[code]), 12000);
+    } catch (error) {
+      if (signal.aborted || attempt === 1) throw error;
+    }
+  }
+}
 async function fetchLiveNews(signal) {
   let snapshot;
   const backup = () => snapshot ||= readWithTimeout(NEWS_ENDPOINT, signal, response => response.json(), 8000);
   const pairs = await Promise.all(Object.keys(names).map(async code => {
     try {
-      const items = await readWithTimeout(`${LIVE_API}/feed/${code}`, signal,
-        async response => parseFeed(await response.text(), sourceBases[code]), 8000);
+      const items = await fetchFeedItems(code, signal);
+      if (items.some(item => !item.image)) {
+        try {
+          const saved = await backup();
+          const images = new Map((saved[code]?.items || []).map(item => [item.id, item.image]));
+          for (const item of items) if (!item.image) item.image = images.get(item.id) || '';
+        } catch { /* Optional image metadata must not discard a successful feed. */ }
+      }
       return [code, { items, error: null, live: true }];
     } catch {
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -179,7 +207,7 @@ function mergeSource(current, code, incoming) {
   // older versions with the current local image proxy URL.
   current.items = current.items.map(item => {
     const latest = item.source === code ? incomingById.get(item.id) : null;
-    return latest ? { ...item, ...latest, source: code } : item;
+    return latest ? { ...item, ...latest, image: imageURL(latest.image) || imageURL(item.image), source: code } : item;
   });
   let fresh;
   if (!previous) fresh = incoming.slice(0, 1);

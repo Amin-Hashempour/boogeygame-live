@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from datetime import datetime, timezone
 
-from server import SOURCES, parse_feed, request_bytes
+from server import SOURCES, find_article_image, parse_feed, request_bytes
 
 
 def fetch_source(code):
@@ -18,6 +18,12 @@ def fetch_source(code):
                 accept='application/rss+xml, application/atom+xml, application/xml, text/xml',
             )
             items = parse_feed(data, base)
+            # Resolve only a few recent cover URLs. Never download/store images.
+            missing = [item for item in items[:6] if not item['image']]
+            if missing:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                    for item, image in zip(missing, pool.map(find_article_image, (item['url'] for item in missing))):
+                        item['image'] = image
             return code, {'items': items, 'error': None}
         except Exception:
             continue
