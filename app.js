@@ -14,6 +14,7 @@ try {
 } catch { storageWarning = true; }
 let filter = 'all';
 const $ = id => document.getElementById(id);
+const articleCards = new Map();
 function httpURL(value) {
   try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch { return ''; }
 }
@@ -34,31 +35,61 @@ function articleImageURLs(item) {
   return [...new Set(candidates)];
 }
 function loadArticleImage(image, item, fallback) {
-  const candidates = articleImageURLs(item);
-  let next = 0; let timer;
-  image.loading = 'lazy';
-  image.decoding = 'async';
-  image.referrerPolicy = 'no-referrer';
-  const stop = () => { clearTimeout(timer); image.removeEventListener('error', advance); image.removeEventListener('load', stop); };
-  const watch = () => {
-    if (image.isConnected === false) { stop(); return; }
-    // Do not time out a lazy image before it reaches the viewport.
-    const rect = image.getBoundingClientRect?.();
-    if (rect && (rect.top > window.innerHeight || rect.bottom < 0)) {
-      timer = setTimeout(watch, 1000); return;
+  const urls = articleImageURLs(item);
+  const pending = new Set();
+  let next = 0; let done = false; let observer; let hedge; let deadline;
+  const cleanup = winner => {
+    clearTimeout(hedge); clearTimeout(deadline); observer?.disconnect();
+    for (const candidate of pending) {
+      candidate.onload = candidate.onerror = null;
+      if (candidate !== winner) candidate.removeAttribute('src');
     }
-    advance();
+    pending.clear();
   };
-  const advance = () => {
-    clearTimeout(timer);
-    if (next < candidates.length) {
-      image.src = candidates[next++];
-      timer = setTimeout(watch, 10000);
-    } else { stop(); fallback(); }
+  image.cancelImageLoad = () => { done = true; cleanup(); };
+  const failed = () => {
+    if (!done && !pending.size && next === urls.length) {
+      done = true; cleanup(); fallback();
+    }
   };
-  image.addEventListener('error', advance);
-  image.addEventListener('load', stop);
-  advance();
+  const start = () => {
+    if (done || next === urls.length) return;
+    const candidate = new Image();
+    candidate.alt = image.alt;
+    candidate.decoding = 'async';
+    candidate.referrerPolicy = 'no-referrer';
+    pending.add(candidate);
+    candidate.onload = async () => {
+      try {
+        await candidate.decode();
+        if (!candidate.naturalWidth) throw new Error('invalid image');
+        if (done) return;
+        done = true; cleanup(candidate);
+        image.replaceWith(candidate);
+      } catch { candidate.onerror?.(); }
+    };
+    candidate.onerror = () => {
+      if (done) return;
+      pending.delete(candidate); candidate.onload = candidate.onerror = null;
+      candidate.removeAttribute('src');
+      start(); failed();
+    };
+    candidate.src = urls[next++];
+  };
+  const begin = () => {
+    observer?.disconnect();
+    if (!urls.length) { done = true; fallback(); return; }
+    start();
+    // Hedge a slow request without cancelling a partially downloaded image.
+    hedge = setTimeout(start, 8000);
+    deadline = setTimeout(() => { if (!done) { done = true; cleanup(); fallback(); } }, 45000);
+  };
+  if (typeof IntersectionObserver === 'function') {
+    observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) begin();
+    }, { rootMargin: '200px' });
+    observer.observe(image);
+  } else begin();
 }
 
 function feedURL(value, base) {
@@ -163,10 +194,20 @@ function persist() {
 }
 function render() {
   const selected = state.items.filter(item => filter === 'all' || item.source === filter);
-  $('articles').replaceChildren();
-  for (const item of selected) {
+  const desired = []; const retained = new Set();
+  for (const item of state.items) {
     if (!httpURL(item.url) || !names[item.source]) continue;
+    const key = item.source + ':' + item.id;
+    retained.add(key);
+    const signature = JSON.stringify([item.url, item.title, item.image, item.published]);
+    const previous = articleCards.get(key);
+    if (previous?.signature === signature) {
+      previous.card.hidden = filter !== 'all' && item.source !== filter;
+      desired.push(previous.card); continue;
+    }
+    previous?.card.querySelector('img')?.cancelImageLoad?.();
     const card = document.createElement('article'); card.className = 'card';
+    card.hidden = filter !== 'all' && item.source !== filter;
     const letter = document.createElement('span'); letter.className = 'source-letter'; letter.textContent = item.source; letter.title = names[item.source];
     const link = document.createElement('a'); link.className = 'story-link'; link.href = httpURL(item.url); link.target = '_blank'; link.rel = 'noopener noreferrer';
     const imageWrap = document.createElement('div'); imageWrap.className = 'image-wrap';
@@ -181,8 +222,18 @@ function render() {
     const time = document.createElement('time'); const date = new Date(item.published);
     if (!Number.isNaN(date.getTime())) { time.dateTime = date.toISOString(); time.textContent = new Intl.DateTimeFormat('fa-IR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date); }
     const storyCopy = document.createElement('div'); storyCopy.className = 'story-copy';
-    meta.append(source, time); storyCopy.append(meta, title); link.append(imageWrap, storyCopy); card.append(letter, link); $('articles').append(card);
+    meta.append(source, time); storyCopy.append(meta, title); link.append(imageWrap, storyCopy); card.append(letter, link);
+    articleCards.set(key, { card, signature }); desired.push(card);
   }
+  for (const [key, record] of articleCards) {
+    if (!retained.has(key)) { record.card.querySelector('img')?.cancelImageLoad?.(); articleCards.delete(key); }
+  }
+  const container = $('articles');
+  desired.forEach((card, index) => {
+    if (container.children[index] !== card) container.insertBefore(card, container.children[index] || null);
+  });
+  const keep = new Set(desired);
+  for (const card of [...container.children]) if (!keep.has(card)) card.remove();
   $('total').textContent = state.items.length.toLocaleString('fa-IR');
   $('empty').hidden = selected.length > 0;
   if (state.items.length && !selected.length) {
