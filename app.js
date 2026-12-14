@@ -22,11 +22,33 @@ function imageURL(value) {
   if (typeof value === 'string' && /^\/api\/image\/[a-f0-9]{64}$/.test(value)) return value;
   return httpURL(value);
 }
-function articleImageURL(item) {
-  if (!['localhost', '127.0.0.1'].includes(location.hostname) && names[item.source] && httpURL(item.url)) {
-    return `${LIVE_API}/image/${item.source}?url=${encodeURIComponent(item.url)}`;
+// Prefer the publisher CDN: workers.dev may be unreachable on a reader's network.
+// Local image tokens belong to the Python server and cannot work on Pages.
+function articleImageURLs(item) {
+  const direct = imageURL(item.image);
+  if (['localhost', '127.0.0.1'].includes(location.hostname)) return direct ? [direct] : [];
+  const candidates = [];
+  if (httpURL(direct)) candidates.push(direct);
+  if (names[item.source] && httpURL(item.url)) {
+    candidates.push(`${LIVE_API}/image/${item.source}?url=${encodeURIComponent(item.url)}`);
   }
-  return imageURL(item.image);
+  return [...new Set(candidates)];
+}
+function loadArticleImage(image, item, fallback) {
+  const candidates = articleImageURLs(item);
+  let next = 0;
+  image.loading = 'lazy';
+  image.decoding = 'async';
+  image.referrerPolicy = 'no-referrer';
+  const advance = () => {
+    if (next < candidates.length) image.src = candidates[next++];
+    else {
+      image.removeEventListener('error', advance);
+      fallback();
+    }
+  };
+  image.addEventListener('error', advance);
+  advance();
 }
 function feedURL(value, base) {
   try { const url = new URL(value, base); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch { return ''; }
@@ -93,8 +115,9 @@ function render() {
     const link = document.createElement('a'); link.className = 'story-link'; link.href = httpURL(item.url); link.target = '_blank'; link.rel = 'noopener noreferrer';
     const imageWrap = document.createElement('div'); imageWrap.className = 'image-wrap';
     const fallback = () => { imageWrap.replaceChildren(); const mark = document.createElement('span'); mark.textContent = item.source; imageWrap.append(mark); };
-    if (articleImageURL(item)) {
-      const image = document.createElement('img'); image.src = articleImageURL(item); image.alt = item.title; image.loading = 'lazy'; image.decoding = 'async'; image.addEventListener('error', fallback, { once: true }); imageWrap.append(image);
+    if (articleImageURLs(item).length) {
+      const image = document.createElement('img'); image.alt = item.title;
+      imageWrap.append(image); loadArticleImage(image, item, fallback);
     } else fallback();
     const title = document.createElement('h2'); title.textContent = item.title;
     const meta = document.createElement('div'); meta.className = 'card-meta';
