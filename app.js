@@ -85,15 +85,44 @@ function parseFeed(xml, base) {
   if (items.every(item => !Number.isNaN(Date.parse(item.published)))) items.sort((a, b) => Date.parse(b.published) - Date.parse(a.published));
   return items;
 }
+// Bound each transport separately, including reading its response body.
+async function readWithTimeout(url, signal, read, milliseconds = 6000) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
+  const timer = setTimeout(abort, milliseconds);
+  try {
+    const response = await fetch(url, { cache: 'no-cache', signal: controller.signal });
+    if (!response.ok) throw new Error('unavailable');
+    return await read(response);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
 async function fetchLiveNews(signal) {
+  let snapshot;
+  const backup = () => snapshot ||= readWithTimeout(NEWS_ENDPOINT, signal, response => response.json());
   const pairs = await Promise.all(Object.keys(names).map(async code => {
     try {
-      const response = await fetch(`${LIVE_API}/feed/${code}?v=${Date.now()}`, { cache: 'no-store', signal });
-      if (!response.ok) throw new Error('feed');
-      return [code, { items: parseFeed(await response.text(), sourceBases[code]), error: null }];
-    } catch (error) {
-      if (error.name === 'AbortError') throw error;
-      return [code, { items: [], error: `دریافت مطالب ${names[code]} ممکن نشد؛ دوباره تلاش کن.` }];
+      const items = await readWithTimeout(`${LIVE_API}/feed/${code}`, signal,
+        async response => parseFeed(await response.text(), sourceBases[code]));
+      return [code, { items, error: null }];
+    } catch {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        const saved = await backup();
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const source = saved[code];
+        if (!Array.isArray(source?.items) || !source.items.length || source.error) throw new Error('no backup');
+        const date = new Date(saved.generatedAt);
+        const when = Number.isNaN(date.getTime()) ? 'نامشخص' : date.toLocaleString('fa-IR');
+        return [code, { ...source, warning: `ارتباط زنده با ${names[code]} برقرار نشد؛ نسخهٔ پشتیبان با زمان تهیهٔ ${when} نمایش داده شد.` }];
+      } catch {
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        return [code, { items: [], error: `دسترسی به خبرهای زنده و پشتیبان ${names[code]} ممکن نشد؛ مطالب قبلی حفظ شدند.` }];
+      }
     }
   }));
   return Object.fromEntries(pairs);
@@ -195,6 +224,7 @@ async function refresh({ silent = false } = {}) {
       }
       const items = source.items.filter(item => item && typeof item.id === 'string' && typeof item.title === 'string' && httpURL(item.url));
       if (!items.length) { if (!silent) message(`فهرست ${names[code]} قابل خواندن نیست.`, true); continue; }
+      if (source.warning) message(source.warning);
       added += mergeSource(state, code, items); success++;
     }
     if (success) {

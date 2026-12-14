@@ -17,7 +17,8 @@ class StaticBuildTests(unittest.TestCase):
             output = Path(directory) / 'site' / 'news.json'
             generate_news.build(output)
             result = json.loads(output.read_text(encoding='utf-8'))
-            self.assertEqual(set(result), set(generate_news.SOURCES))
+            self.assertEqual(set(result) - {'generatedAt'}, set(generate_news.SOURCES))
+            self.assertTrue(result['generatedAt'])
             self.assertEqual(result['Z']['items'][0]['url'], 'https://example.org/Z')
 
     def test_build_fails_instead_of_publishing_empty_feed(self):

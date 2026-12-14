@@ -4,8 +4,9 @@ import argparse
 import concurrent.futures
 import json
 from pathlib import Path
+from datetime import datetime, timezone
 
-from server import SOURCES, find_article_image, parse_feed, request_bytes
+from server import SOURCES, parse_feed, request_bytes
 
 
 def fetch_source(code):
@@ -17,11 +18,6 @@ def fetch_source(code):
                 accept='application/rss+xml, application/atom+xml, application/xml, text/xml',
             )
             items = parse_feed(data, base)
-            missing = [item for item in items if not item['image']]
-            if missing:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(missing))) as pool:
-                    for item, image in zip(missing, pool.map(find_article_image, (item['url'] for item in missing))):
-                        item['image'] = image
             return code, {'items': items, 'error': None}
         except Exception:
             continue
@@ -36,6 +32,7 @@ def build(output):
         result = dict(pool.map(fetch_source, SOURCES))
     if not any(source['items'] for source in result.values()):
         raise RuntimeError('No news source returned usable items')
+    result['generatedAt'] = datetime.now(timezone.utc).isoformat()
     destination = Path(output)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + '.tmp')
