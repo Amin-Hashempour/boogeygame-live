@@ -10,7 +10,7 @@ function context(hostname) {
     decode(){return Promise.resolve();}
     removeAttribute(){this.src='';}
   }
-  const ctx=vm.createContext({Image,setTimeout:(cb,ms)=>{timers.push({cb,ms});return timers.length;},clearTimeout:()=>{},URL,location:{hostname},names:{Z:'Zoomg'},sourceBases:{Z:'https://www.zoomg.ir',V:'https://vigiato.net',G:'https://gamefa.com'},LIVE_API:'https://worker.example'});
+  const ctx=vm.createContext({Image,AbortController,setTimeout:(cb,ms)=>{timers.push({cb,ms});return timers.length;},clearTimeout:()=>{},URL,location:{hostname},names:{Z:'Zoomg'},sourceBases:{Z:'https://www.zoomg.ir',V:'https://vigiato.net',G:'https://gamefa.com'},LIVE_API:'https://worker.example'});
   vm.runInContext(helpers,ctx);return {ctx,candidates,timers};
 }
 const item={source:'Z',url:'https://www.zoomg.ir/article',image:'https://cdn.example/cover.jpg'};

@@ -40,9 +40,10 @@ function articleImageURLs(item) {
 function loadArticleImage(image, item, fallback) {
   const urls = articleImageURLs(item);
   const pending = new Set();
-  let next = 0; let done = false; let observer; let hedge; let deadline;
+  let next = 0; let done = false; let observer; let hedge; let deadline; let resolving = false;
+  const metadataController = new AbortController();
   const cleanup = winner => {
-    clearTimeout(hedge); clearTimeout(deadline); observer?.disconnect();
+    clearTimeout(hedge); clearTimeout(deadline); observer?.disconnect(); metadataController.abort();
     for (const candidate of pending) {
       candidate.onload = candidate.onerror = null;
       if (candidate !== winner) candidate.removeAttribute('src');
@@ -51,7 +52,7 @@ function loadArticleImage(image, item, fallback) {
   };
   image.cancelImageLoad = () => { done = true; cleanup(); };
   const failed = () => {
-    if (!done && !pending.size && next === urls.length) {
+    if (!done && !resolving && !pending.size && next === urls.length) {
       done = true; cleanup(); fallback();
     }
   };
@@ -82,6 +83,17 @@ function loadArticleImage(image, item, fallback) {
   const begin = () => {
     observer?.disconnect();
     if (!urls.length) { done = true; fallback(); return; }
+    if (!imageURL(item.image) && !['localhost', '127.0.0.1'].includes(location.hostname)) {
+      resolving = true;
+      readWithTimeout(`${LIVE_API}/image-url/${item.source}?url=${encodeURIComponent(item.url)}`,
+        metadataController.signal, response => response.json(), 10000)
+        .then(data => {
+          const direct = imageURL(data.url);
+          if (!done && httpURL(direct) && !urls.includes(direct)) { urls.push(direct); start(); }
+        })
+        .catch(() => {}) // Old deployments can still use the existing image proxy.
+        .finally(() => { resolving = false; failed(); });
+    }
     start();
     // Hedge a slow request without cancelling a partially downloaded image.
     hedge = setTimeout(start, 8000);
@@ -222,7 +234,7 @@ function render({ retryImages = false } = {}) {
       previous.card.hidden = filter !== 'all' && item.source !== filter;
       desired.push(previous.card); continue;
     }
-    previous?.card.querySelector('img')?.cancelImageLoad?.();
+    previous?.card.querySelector('[data-image-pending]')?.cancelImageLoad?.();
     const card = document.createElement('article'); card.className = 'card';
     card.hidden = filter !== 'all' && item.source !== filter;
     const letter = document.createElement('span'); letter.className = 'source-letter'; letter.textContent = item.source; letter.title = names[item.source];
@@ -230,7 +242,8 @@ function render({ retryImages = false } = {}) {
     const imageWrap = document.createElement('div'); imageWrap.className = 'image-wrap';
     const fallback = () => { card.dataset.imageFailed = 'true'; imageWrap.replaceChildren(); const mark = document.createElement('span'); mark.textContent = item.source; imageWrap.append(mark); };
     if (articleImageURLs(item).length) {
-      const image = document.createElement('img'); image.alt = item.title;
+      const image = document.createElement('span'); image.dataset.imagePending = 'true';
+      image.textContent = item.source; image.alt = item.title;
       imageWrap.append(image); loadArticleImage(image, item, fallback);
     } else fallback();
     const title = document.createElement('h2'); title.textContent = item.title;
@@ -243,7 +256,7 @@ function render({ retryImages = false } = {}) {
     articleCards.set(key, { card, signature }); desired.push(card);
   }
   for (const [key, record] of articleCards) {
-    if (!retained.has(key)) { record.card.querySelector('img')?.cancelImageLoad?.(); articleCards.delete(key); }
+    if (!retained.has(key)) { record.card.querySelector('[data-image-pending]')?.cancelImageLoad?.(); articleCards.delete(key); }
   }
   const container = $('articles');
   desired.forEach((card, index) => {

@@ -33,6 +33,17 @@ try {
   assert.equal(image.headers.get('Content-Type'), 'image/jpeg');
   const blocked = await worker.fetch(new Request('https://worker.example/image/Z?url=https%3A%2F%2Fevil.example%2Farticle'));
   assert.equal(blocked.status, 404);
+  let coverRequests = 0;
+  globalThis.fetch = async url => {
+    coverRequests++; assert.equal(String(url),'https://www.zoomg.ir/article');
+    return new Response('<meta property="og:image" content="https://cdn.example/cover.jpg">',{headers:{'Content-Type':'text/html'}});
+  };
+  const cover = await worker.fetch(new Request('https://worker.example/image-url/Z?url=https%3A%2F%2Fwww.zoomg.ir%2Farticle'));
+  assert.equal(cover.status,200);
+  assert.deepEqual(await cover.json(),{url:'https://cdn.example/cover.jpg'});
+  assert.equal(coverRequests,1); // Only article HTML, never the binary image.
+  const unsafeCover = await worker.fetch(new Request('https://worker.example/image-url/Z?url=https%3A%2F%2Fevil.example%2Farticle'));
+  assert.equal(unsafeCover.status,404);assert.equal(coverRequests,1);
   let attempts = 0;
   globalThis.fetch = async (url, options) => {
     if (String(url) === 'https://www.zoomg.ir/article') return new Response('<meta property="og:image" content="https://cdn.example/cover.jpg">', {headers:{'Content-Type':'text/html'}});

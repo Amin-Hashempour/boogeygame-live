@@ -99,7 +99,7 @@ async function completeImage(response) {
   finally { reader.releaseLock(); }
 }
 
-async function fetchArticleImage(value, code) {
+async function articleCoverURL(value, code) {
   const article = articleURL(value, code);
   if (!article) throw new Error('invalid article');
   const page = await fetch(article, {
@@ -109,6 +109,11 @@ async function fetchArticleImage(value, code) {
   if (!page.ok || !(page.headers.get('Content-Type') || '').includes('text/html')) throw new Error('article unavailable');
   const imageURL = pageImage(await page.text(), article);
   if (!imageURL || imageURL.protocol !== 'https:') throw new Error('image missing');
+  return { article, imageURL };
+}
+
+async function fetchArticleImage(value, code) {
+  const { article, imageURL } = await articleCoverURL(value, code);
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
@@ -138,6 +143,14 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/health') {
       return Response.json({ ok: true }, { headers: { ...headers, 'Cache-Control': 'no-store', 'X-Boogey-Image-Version': '2', 'X-Boogey-Feed-Version': '2' } });
+    }
+    const coverMatch = url.pathname.match(/^\/image-url\/([ZVG])$/);
+    if (coverMatch) {
+      if (!articleURL(url.searchParams.get('url') || '', coverMatch[1])) return new Response('Not found', { status: 404, headers });
+      try {
+        const { imageURL } = await articleCoverURL(url.searchParams.get('url'), coverMatch[1]);
+        return Response.json({ url: imageURL.href }, { headers: { ...headers, 'Cache-Control': 'public, max-age=900' } });
+      } catch { return Response.json({ error: 'Image URL unavailable' }, { status: 502, headers: { ...headers, 'Cache-Control': 'no-store' } }); }
     }
     const imageMatch = url.pathname.match(/^\/image\/([ZVG])$/);
     if (imageMatch) {
