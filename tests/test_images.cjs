@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const script = fs.readFileSync(require('node:path').join(__dirname, '../app.js'), 'utf8');
-const helpers = script.slice(script.indexOf('function httpURL('), script.indexOf('async function readWithTimeout('));
+const helpers = script.slice(script.indexOf('function httpURL('), script.indexOf('function feedURL('));
 function context(hostname) {
   return vm.createContext({ URL, location: { hostname }, names: {Z:'Zoomg'}, LIVE_API:'https://worker.example' });
 }
