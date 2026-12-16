@@ -42,5 +42,14 @@ for(const [host,image,urls] of [
  failed=0;placeholder={alt:'Cover',replaceWith:()=>assert.fail('cancelled image displayed')};
  ctx.loadArticleImage(placeholder,item,()=>failed++);
  placeholder.cancelImageLoad();assert.equal(candidates[0].src,'');assert.equal(failed,0);
+ ({ctx}=context('site.test'));
+ const started=[]; const releases=[];
+ for(let i=0;i<5;i++) {
+   const cancel=ctx.scheduleCover(release=>{started.push(i);releases.push(release);});
+   if(i===4)cancel();
+ }
+ assert.deepEqual(started,[0,1,2]);releases[0]();assert.deepEqual(started,[0,1,2,3]);
+ releases[0]();releases[1]();assert.deepEqual(started,[0,1,2,3]);
+ console.log('PASS: cover queue bounds, queued cancellation, and idempotent slot release');
  console.log('PASS: safe URL candidates; slow direct survives failed proxy; display only after decode; corrupt image fallback; cancellation');
 })().catch(error=>{console.error(error);process.exit(1);});

@@ -37,22 +37,44 @@ function articleImageURLs(item) {
   }
   return [...new Set(candidates)];
 }
+// Keep visible cover jobs bounded; feed requests do not wait for this queue.
+const coverJobs = [];
+let activeCoverJobs = 0;
+function scheduleCover(job) {
+  const entry = { job, cancelled: false, started: false };
+  const drain = () => {
+    while (activeCoverJobs < 3 && coverJobs.length) {
+      const current = coverJobs.shift();
+      if (current.cancelled) continue;
+      current.started = true; activeCoverJobs++;
+      let released = false;
+      current.job(() => {
+        if (released) return;
+        released = true; activeCoverJobs--; drain();
+      });
+    }
+  };
+  coverJobs.push(entry); drain();
+  return () => { if (!entry.started) entry.cancelled = true; };
+}
 function loadArticleImage(image, item, fallback) {
   const urls = articleImageURLs(item);
   const pending = new Set();
-  let next = 0; let done = false; let observer; let hedge; let deadline; let resolving = false;
+  let next = 0; let done = false; let observer; let hedge; let deadline;
+  let releaseSlot; let queued = false; let cancelQueued = () => {};
   const metadataController = new AbortController();
   const cleanup = winner => {
     clearTimeout(hedge); clearTimeout(deadline); observer?.disconnect(); metadataController.abort();
+    cancelQueued();
     for (const candidate of pending) {
       candidate.onload = candidate.onerror = null;
       if (candidate !== winner) candidate.removeAttribute('src');
     }
-    pending.clear();
+    pending.clear(); releaseSlot?.();
   };
   image.cancelImageLoad = () => { done = true; cleanup(); };
   const failed = () => {
-    if (!done && !resolving && !pending.size && next === urls.length) {
+    if (!done && !pending.size && next === urls.length) {
       done = true; cleanup(); fallback();
     }
   };
@@ -75,29 +97,39 @@ function loadArticleImage(image, item, fallback) {
     candidate.onerror = () => {
       if (done) return;
       pending.delete(candidate); candidate.onload = candidate.onerror = null;
-      candidate.removeAttribute('src');
-      start(); failed();
+      candidate.removeAttribute('src'); start(); failed();
     };
     candidate.src = urls[next++];
   };
-  const begin = () => {
-    observer?.disconnect();
-    if (!urls.length) { done = true; fallback(); return; }
-    if (!imageURL(item.image) && !['localhost', '127.0.0.1'].includes(location.hostname)) {
-      resolving = true;
-      readWithTimeout(`${LIVE_API}/image-url/${item.source}?url=${encodeURIComponent(item.url)}`,
-        metadataController.signal, response => response.json(), 10000)
-        .then(data => {
-          const direct = imageURL(data.url);
-          if (!done && httpURL(direct) && !urls.includes(direct)) { urls.push(direct); start(); }
-        })
-        .catch(() => {}) // Old deployments can still use the existing image proxy.
-        .finally(() => { resolving = false; failed(); });
-    }
-    start();
-    // Hedge a slow request without cancelling a partially downloaded image.
-    hedge = setTimeout(start, 8000);
+  const run = async () => {
+    if (done) { cleanup(); return; }
+    if (!urls.length) { done = true; cleanup(); fallback(); return; }
+    // Queueing time does not consume the actual loading deadline.
     deadline = setTimeout(() => { if (!done) { done = true; cleanup(); fallback(); } }, 45000);
+    if (!imageURL(item.image) && !['localhost', '127.0.0.1'].includes(location.hostname)) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const data = await readWithTimeout(`${LIVE_API}/image-url/${item.source}?url=${encodeURIComponent(item.url)}`,
+            metadataController.signal, response => response.json(), 10000);
+          const direct = imageURL(data.url);
+          if (!httpURL(direct)) throw new Error('missing image URL');
+          if (!urls.includes(direct)) urls.unshift(direct);
+          break;
+        } catch (error) {
+          if (done) return;
+          if (error.status === 404) break; // Compatibility with older Workers.
+        }
+      }
+    }
+    if (done) return;
+    start();
+    // Only hedge the image itself, after URL resolution has finished.
+    hedge = setTimeout(start, 8000);
+  };
+  const begin = () => {
+    if (done || queued) return;
+    queued = true; observer?.disconnect();
+    cancelQueued = scheduleCover(release => { releaseSlot = release; run(); });
   };
   if (typeof IntersectionObserver === 'function') {
     observer = new IntersectionObserver(entries => {
