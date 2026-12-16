@@ -37,6 +37,30 @@ function articleImageURLs(item) {
   }
   return [...new Set(candidates)];
 }
+// Vigiato exposes public featured-media metadata with CORS for this site.
+async function publisherCoverURL(item, signal) {
+  if (item.source !== 'V') return '';
+  const article = new URL(item.url);
+  if (article.origin !== sourceBases.V || !/^\/r\/[^/]+\/?$/.test(article.pathname)) return '';
+  const slug = decodeURIComponent(article.pathname.split('/')[2]);
+  const endpoint = new URL('/wp-json/wp/v2/posts', sourceBases.V);
+  endpoint.searchParams.set('slug', slug);
+  endpoint.searchParams.set('_embed', 'wp:featuredmedia');
+  endpoint.searchParams.set('_fields', 'link,_links,_embedded');
+  const posts = await readWithTimeout(endpoint.href, signal, response => response.json(), 8000);
+  if (!Array.isArray(posts)) return '';
+  const post = posts.find(post => {
+    try { const link = new URL(post.link); return link.origin === article.origin && link.pathname.replace(/\/$/, '') === article.pathname.replace(/\/$/, ''); }
+    catch { return false; }
+  });
+  const media = post?._embedded?.['wp:featuredmedia']?.[0];
+  const sizes = media?.media_details?.sizes || {};
+  for (const value of [sizes['dotline-single-mobile']?.source_url, sizes['dotline-small-video']?.source_url, sizes.medium?.source_url, media?.source_url]) {
+    const url = imageURL(value);
+    if (url.startsWith('https://')) return url;
+  }
+  return '';
+}
 // Keep visible cover jobs bounded; feed requests do not wait for this queue.
 const coverJobs = [];
 let activeCoverJobs = 0;
@@ -107,19 +131,22 @@ function loadArticleImage(image, item, fallback) {
     // Queueing time does not consume the actual loading deadline.
     deadline = setTimeout(() => { if (!done) { done = true; cleanup(); fallback(); } }, 45000);
     if (!imageURL(item.image) && !['localhost', '127.0.0.1'].includes(location.hostname)) {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let direct = '';
+      try { direct = await publisherCoverURL(item, metadataController.signal); }
+      catch { /* The existing Worker remains a fallback when publisher CORS/API fails. */ }
+      if (done) return;
+      for (let attempt = 0; !direct && attempt < 2; attempt++) {
         try {
           const data = await readWithTimeout(`${LIVE_API}/image-url/${item.source}?url=${encodeURIComponent(item.url)}`,
             metadataController.signal, response => response.json(), 10000);
-          const direct = imageURL(data.url);
+          direct = imageURL(data.url);
           if (!httpURL(direct)) throw new Error('missing image URL');
-          if (!urls.includes(direct)) urls.unshift(direct);
-          break;
         } catch (error) {
           if (done) return;
-          if (error.status === 404) break; // Compatibility with older Workers.
+          if (error.status === 404) break;
         }
       }
+      if (direct && !urls.includes(direct)) urls.unshift(direct);
     }
     if (done) return;
     start();
