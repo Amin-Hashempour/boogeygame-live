@@ -214,12 +214,40 @@ async function fetchFeedItems(code, signal) {
     }
   }
 }
+async function fetchBatchNews(signal) {
+  const completed = {};
+  let remaining = Object.keys(names);
+  for (let attempt = 0; attempt < 2 && remaining.length; attempt++) {
+    try {
+      const query = attempt ? '?sources=' + remaining.join(',') : '';
+      const response = await readWithTimeout(`${LIVE_API}/feeds${query}`, signal, result => result.json(), 12000);
+      for (const code of remaining) {
+        const source = response[code];
+        try {
+          if (source?.error || typeof source?.xml !== 'string') throw new Error(source?.reason || 'invalid_batch_feed');
+          completed[code] = { items: parseFeed(source.xml, sourceBases[code]) };
+        } catch (error) {
+          console.warn('[BoogeyGame] دریافت خبر ناموفق', { source: code, attempt: attempt + 1, reason: error.message, status: source?.status || null });
+        }
+      }
+      remaining = remaining.filter(code => !completed[code]);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (error.status === 404 && attempt === 0) return null; // Older Worker compatibility.
+      console.warn('[BoogeyGame] دریافت گروهی ناموفق', { source: 'batch', attempt: attempt + 1,
+        reason: error.name === 'AbortError' ? 'timeout' : error.message, status: error.status || null });
+    }
+  }
+  return completed;
+}
 async function fetchLiveNews(signal) {
   let snapshot;
   const backup = () => snapshot ||= readWithTimeout(NEWS_ENDPOINT, signal, response => response.json(), 8000);
+  const batch = await fetchBatchNews(signal);
   const pairs = await Promise.all(Object.keys(names).map(async code => {
     try {
-      const items = await fetchFeedItems(code, signal);
+      const items = batch === null ? await fetchFeedItems(code, signal) : batch[code]?.items;
+      if (!items?.length) throw new Error('live source unavailable');
       if (items.some(item => !item.image)) {
         try {
           const saved = await backup();

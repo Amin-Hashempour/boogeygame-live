@@ -144,6 +144,22 @@ export default {
     if (url.pathname === '/health') {
       return Response.json({ ok: true }, { headers: { ...headers, 'Cache-Control': 'no-store', 'X-Boogey-Image-Version': '2', 'X-Boogey-Feed-Version': '2' } });
     }
+    if (url.pathname === '/feeds') {
+      const requested = url.searchParams.get('sources');
+      if (requested !== null && !/^[ZVG](?:,[ZVG]){0,2}$/.test(requested)) return new Response('Invalid sources', { status: 400, headers });
+      const codes = requested === null ? Object.keys(SOURCES) : [...new Set(requested.split(','))];
+      const started = Date.now();
+      const pairs = await Promise.all(codes.map(async code => {
+        try { return [code, { xml: await fetchFeed(code), error: null }]; }
+        catch (error) {
+          const reason = error.reason || 'upstream_unavailable';
+          return [code, { xml: '', error: 'Feed unavailable', reason, status: reason === 'upstream_timeout' ? 504 : 502 }];
+        }
+      }));
+      return Response.json(Object.fromEntries(pairs), { headers: { ...headers,
+        'Cache-Control': 'no-store', 'Server-Timing': `rss;dur=${Date.now() - started}`, 'X-Boogey-Batch-Version': '1',
+      } });
+    }
     const coverMatch = url.pathname.match(/^\/image-url\/([ZVG])$/);
     if (coverMatch) {
       if (!articleURL(url.searchParams.get('url') || '', coverMatch[1])) return new Response('Not found', { status: 404, headers });

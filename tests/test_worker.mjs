@@ -33,6 +33,24 @@ try {
   assert.equal(image.headers.get('Content-Type'), 'image/jpeg');
   const blocked = await worker.fetch(new Request('https://worker.example/image/Z?url=https%3A%2F%2Fevil.example%2Farticle'));
   assert.equal(blocked.status, 404);
+  const requestedFeeds = [];
+  globalThis.fetch = async url => {
+    requestedFeeds.push(String(url));
+    if (String(url).includes('vigiato.net')) return new Response('denied',{status:403});
+    return new Response('<rss><channel><item><title>News</title></item></channel></rss>');
+  };
+  const batch = await worker.fetch(new Request('https://worker.example/feeds'));
+  assert.equal(batch.status,200);const batchData=await batch.json();
+  assert.match(batchData.Z.xml,/<rss>/);assert.match(batchData.G.xml,/<rss>/);
+  assert.equal(batchData.V.reason,'upstream_http_403');assert.equal(batchData.V.status,502);
+  assert.equal(requestedFeeds.length,3);assert.equal(batch.headers.get('X-Boogey-Batch-Version'),'1');
+  assert.equal(batch.headers.get('Access-Control-Allow-Origin'),'https://amin-hashempour.github.io');
+  requestedFeeds.length=0;
+  const selected = await worker.fetch(new Request('https://worker.example/feeds?sources=V'));
+  assert.deepEqual(Object.keys(await selected.json()),['V']);assert.equal(requestedFeeds.length,1);
+  const invalidSources=await worker.fetch(new Request('https://worker.example/feeds?sources=https://evil.example'));
+  assert.equal(invalidSources.status,400);assert.equal(requestedFeeds.length,1);
+  console.log('PASS: grouped feeds preserve successful sources; retry subset; invalid sources rejected');
   let coverRequests = 0;
   globalThis.fetch = async url => {
     coverRequests++; assert.equal(String(url),'https://www.zoomg.ir/article');
